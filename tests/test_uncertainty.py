@@ -55,7 +55,7 @@ def test_ranges_wider_when_spend_correlated():
 
 
 def test_range_orders_low_below_high():
-    data, truth = simulate_weeks(n_weeks=104, seed=24)
+    data, _truth = simulate_weeks(n_weeks=104, seed=24)
     fits = bootstrap_fits(fit_curves(data), n_boot=8, seed=1)
     lo, hi = marginal_return_range(fits, "search", 100.0)
     assert lo <= hi
