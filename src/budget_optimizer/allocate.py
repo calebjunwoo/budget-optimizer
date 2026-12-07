@@ -38,6 +38,10 @@ def recommend_split(
     to 95th percentile of the same difference over the bootstrap ``fits``.
     """
     names = fit.channels
+    for limit in (minimums or {}, maximums or {}):
+        for n in limit:
+            if n not in names:
+                raise ValueError(f"unknown channel {n!r} in minimums or maximums")
     lo = np.array([(minimums or {}).get(n, 0.0) for n in names], dtype=float)
     hi = np.array([(maximums or {}).get(n, budget) for n in names], dtype=float)
     if budget <= 0 or lo.sum() > budget + 1e-9 or hi.sum() < budget - 1e-9 or (lo > hi).any():

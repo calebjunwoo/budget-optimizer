@@ -72,3 +72,9 @@ def test_gain_range_orders_and_current_is_not_beaten_by_worse_split(fitted):
     rec = recommend_split(fit, fits, 300.0)
     assert rec.gain_low <= rec.gain_high
     assert rec.gain >= -1e-6
+
+
+def test_unknown_channel_in_limits_raises(fitted):
+    fit, fits = fitted
+    with pytest.raises(ValueError, match="unknown channel"):
+        recommend_split(fit, fits, 300.0, maximums={"tv": 50.0})
