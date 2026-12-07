@@ -109,19 +109,43 @@ def _columns(xs: np.ndarray, theta: np.ndarray, n: int) -> np.ndarray:
     return np.column_stack(cols)
 
 
-def _solve(x: np.ndarray, y: np.ndarray, c: int) -> np.ndarray:
+def _lift_rows(theta: np.ndarray, c: int, rows) -> tuple[np.ndarray, np.ndarray]:
+    """Extra least-squares rows from lift tests: ``w * weight * (h(after) - h(before)) = w * gain``.
+
+    Each row is ``(channel index, spend before, spend after, gain, w)`` with spend in the
+    scaled units the model works in.
+    """
+    mat = np.zeros((len(rows), N_BASELINE + c))
+    target = np.zeros(len(rows))
+    for r, (i, before, after, gain, w) in enumerate(rows):
+        decay, k = theta[i], theta[c + i]
+        a0, a1 = before / (1 - decay), after / (1 - decay)
+        mat[r, N_BASELINE + i] = w * (a1 / (a1 + k) - a0 / (a0 + k))
+        target[r] = w * gain
+    return mat, target
+
+
+def _solve(x: np.ndarray, y: np.ndarray, c: int, theta=None, rows=()) -> np.ndarray:
+    if len(rows):
+        mat, target = _lift_rows(theta, c, rows)
+        x, y = np.vstack([x, mat]), np.concatenate([y, target])
     lo = np.concatenate([np.full(N_BASELINE, -np.inf), np.zeros(c)])
     return lsq_linear(x, y, bounds=(lo, np.full(len(lo), np.inf)), method="bvls").x
 
 
-def _optimize(xs, y, starts):
+def _optimize(xs, y, starts, rows=()):
     n, c = xs.shape
     lo = np.concatenate([np.zeros(c), np.full(c, K_MIN)])
     hi = np.concatenate([np.full(c, DECAY_MAX), np.full(c, K_MAX)])
 
     def resid(theta):
         x = _columns(xs, theta, n)
-        return y - x @ _solve(x, y, c)
+        coef = _solve(x, y, c, theta, rows)
+        out = y - x @ coef
+        if len(rows):
+            mat, target = _lift_rows(theta, c, rows)
+            out = np.concatenate([out, target - mat @ coef])
+        return out
 
     best = None
     for start in starts:
@@ -132,10 +156,10 @@ def _optimize(xs, y, starts):
     return best.x
 
 
-def _build_fit(channels, frame, xs, scales, y, theta, extra_warnings) -> Fit:
+def _build_fit(channels, frame, xs, scales, y, theta, extra_warnings, rows=(), tests=()) -> Fit:
     n, c = xs.shape
     x = _columns(xs, theta, n)
-    coef = _solve(x, y, c)
+    coef = _solve(x, y, c, theta, rows)
     fitted = x @ coef
     dof = max(n - (N_BASELINE + 3 * c), 1)
     sigma = float(np.sqrt(np.sum((y - fitted) ** 2) / dof))
@@ -145,11 +169,30 @@ def _build_fit(channels, frame, xs, scales, y, theta, extra_warnings) -> Fit:
         curves[name] = Curve(name, float(coef[N_BASELINE + i]), k * scales[name], decay)
         if decay > DECAY_MAX - 0.02 or k > K_MAX - 0.5 or k < K_MIN * 1.2:
             warnings.append(f"the curve for {name} hit a parameter bound; treat it with caution")
-    return Fit(curves, sigma, warnings, frame, theta, scales, coef[:N_BASELINE], fitted)
+    return Fit(
+        curves, sigma, warnings, frame, theta, scales, coef[:N_BASELINE], fitted, tuple(tests)
+    )
 
 
-def fit_curves(data: pd.DataFrame, n_starts: int = 4, seed: int = 0) -> Fit:
-    """Fit one saturating, carry-over curve per channel plus a baseline."""
+def _test_rows(channels, scales, sigma, tests):
+    rows = []
+    for t in tests:
+        if t.channel not in channels:
+            raise ValueError(f"unknown channel {t.channel!r}")
+        if not t.se > 0:
+            raise ValueError("lift test se must be positive")
+        i = channels.index(t.channel)
+        rows.append((i, t.spend_before / scales[t.channel], t.spend_after / scales[t.channel],
+                     t.incremental_outcome, sigma / t.se))
+    return rows
+
+
+def fit_curves(data: pd.DataFrame, n_starts: int = 4, seed: int = 0, lift_tests=None) -> Fit:
+    """Fit one saturating, carry-over curve per channel plus a baseline.
+
+    ``lift_tests`` (see ``calibrate.LiftTest``) add one weighted equation each, weighted by
+    the weekly data's residual standard deviation over the test's standard error.
+    """
     channels, frame = check_data(data)
     scales = {c: float(frame[f"spend_{c}"].mean()) for c in channels}
     xs = np.column_stack([frame[f"spend_{c}"].to_numpy() / scales[c] for c in channels])
@@ -161,7 +204,12 @@ def fit_curves(data: pd.DataFrame, n_starts: int = 4, seed: int = 0) -> Fit:
     for _ in range(max(n_starts - 1, 0)):
         starts.append(np.concatenate([rng.uniform(0.05, 0.7, c), np.exp(rng.uniform(-1.5, 1.5, c))]))
     theta = _optimize(xs, y, starts)
-    return _build_fit(channels, frame, xs, scales, y, theta, identifiability(frame))
+    fit = _build_fit(channels, frame, xs, scales, y, theta, identifiability(frame))
+    if not lift_tests:
+        return fit
+    rows = _test_rows(channels, scales, fit.sigma, lift_tests)
+    theta = _optimize(xs, y, [theta, *starts], rows)
+    return _build_fit(channels, frame, xs, scales, y, theta, fit.warnings, rows, lift_tests)
 
 
 def refit_outcome(fit: Fit, outcome: np.ndarray) -> Fit:
@@ -170,8 +218,10 @@ def refit_outcome(fit: Fit, outcome: np.ndarray) -> Fit:
     frame = fit.data.copy()
     frame["outcome"] = outcome
     xs = np.column_stack([frame[f"spend_{c}"].to_numpy() / fit.scales[c] for c in channels])
-    theta = _optimize(xs, np.asarray(outcome, dtype=float), [fit.theta])
+    y = np.asarray(outcome, dtype=float)
+    rows = _test_rows(channels, fit.scales, fit.sigma, fit.lift_tests)
+    theta = _optimize(xs, y, [fit.theta], rows)
     return replace(
-        _build_fit(channels, frame, xs, fit.scales, np.asarray(outcome, dtype=float), theta, []),
+        _build_fit(channels, frame, xs, fit.scales, y, theta, [], rows, fit.lift_tests),
         warnings=list(fit.warnings),
     )
