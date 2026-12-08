@@ -37,15 +37,14 @@ current (mean mix scaled to the budget)
   video: 153.6 per week
 
 recommended
-  search: 137.2 per week
-  social: 72.8 per week
-  video: 120.0 per week
+  search: 155.1 per week
+  social: 73.6 per week
+  video: 101.4 per week
 
-predicted gain: 10.7 per week (5th to 95th percentile -2.3 to 44.9)
-warning: the curve for video hit a parameter bound; treat it with caution
+predicted gain: 12.1 per week (5th to 95th percentile -15.0 to 79.7)
 ```
 
-Because the data is simulated, the true gain of that split can be computed from `truth.json`: 22.1 per week. The best split under the same limits would have gained 33.3. The range was wide and the warning was right to be there.
+Because the data is simulated, the true gain of that split can be computed from `truth.json`: 26.5 per week. The best split under the same limits would have gained 33.3. The range is wide and says the gain could be negative. That is the honest answer from three years of weekly data.
 
 Input is a CSV with a `week` column (ignored), an `outcome` column and one `spend_<channel>` column per channel, with at least 52 weeks.
 
@@ -68,19 +67,21 @@ Write the test down with the spend change and the weekly outcome it applies to (
 ```text
 $ budget-optimizer allocate --csv weeks.csv --budget 330 --max video=120 --lift-tests lift_tests.json
 ...
-predicted gain: 11.0 per week (5th to 95th percentile 1.3 to 39.2)
+predicted gain: 13.2 per week (5th to 95th percentile -8.7 to 50.8)
 ```
+
+The true gain of the calibrated split is 28.0 per week. The range narrows but stays wide.
 
 In this example the numbers were chosen so the simulated geo test and the simulated weekly data describe the same world. With real data, `baseline_outcome` has to be worked out for the tested regions in the same units as the CSV, and that is a judgment the tool cannot make for you.
 
-The test becomes one extra weighted equation in the fit. The tool also compares each test with a fit made without it and warns when they disagree by more than 3 standard errors.
+The test becomes one extra weighted equation in the fit. The tool also compares each test with a fit made without it and warns when they disagree by more than 2.5 standard errors.
 
 ## How it works
 
 1. **Model.** Weekly outcome is a baseline (intercept, linear trend, yearly sine and cosine) plus one term per channel. Each channel's spend first carries over into later weeks, `a_t = x_t + decay * a_(t-1)`, then saturates, `weight * a / (a + half_sat)`. Weights are kept nonnegative.
-2. **Fit.** Decay and half-saturation are searched with several starting points. For each candidate the weights and baseline come from a bounded linear solve.
-3. **Ranges.** The residuals are resampled in 8-week blocks, added to the fitted values, and the model is refit 30 times starting from the original answer. The ranges are percentiles over those refits.
-4. **Allocation.** The split that maximizes the fitted outcome under the budget and limits, using SLSQP on the concave curves. The gain is the fitted outcome of the recommended split minus the current mix scaled to the same budget.
+2. **Fit.** Decay and half-saturation are searched with several starting points. For each candidate the weights and baseline come from a bounded linear solve. A second pass adds a weak prior: half-saturation near typical spend (log scale, sd 1 in units of mean spend) and carry-over near 0.3 (sd 0.25), scaled by the noise the first pass found. Without it, a channel's weight and half-saturation trade off almost freely and the fit often runs to a bound.
+3. **Ranges.** The residuals are scaled by 1.5, resampled in 8-week blocks, added to the fitted values, and the model is refit 30 times from the original answer. Lift test results are redrawn within their standard errors on each refit. The ranges are percentiles over those refits. The 1.5 is there because refitting a model to its own fitted values understates the uncertainty.
+4. **Allocation.** The split that maximizes the fitted outcome averaged over those refits, under the budget and limits, using SLSQP on the concave curves. Where the refits disagree, the split stays closer to the current mix. The gain is the outcome of the recommended split minus the current mix scaled to the same budget.
 5. **Warnings.** Spend that barely varies (coefficient of variation under 0.15), two channels that move together (correlation over 0.85), a curve that hits a parameter bound, and a lift test that disagrees with the data.
 
 ## How it was checked
@@ -89,25 +90,27 @@ The test becomes one extra weighted equation in the fit. The tool also compares 
 
 | scenario | median error of the marginal return at mean spend | share of achievable gain captured (median) | true gain inside the 90% range | runs with a warning |
 |---|---|---|---|---|
-| standard | 20.7% | 35% | 82% | 70% |
-| true curve shape 1.6 (model assumes 1) | 13.8% | 86% | 80% | 50% |
-| spend correlation 0.95 | 38.6% | -81% | 90% | 100% |
-| almost constant spend | 62.5% | -372% | 95% | 100% |
-| standard, correct lift tests | 10.1% | 82% | 68% | 80% |
-| standard, one lift test twice too large | 30.4% | -252% | 57% | 100% |
+| standard | 15.9% | 87% | 85% | 0% |
+| true curve shape 1.6 (model assumes 1) | 11.4% | 91% | 80% | 0% |
+| spend correlation 0.95 | 44.3% | 19% | 88% | 100% |
+| almost constant spend | 65.9% | 17% | 95% | 100% |
+| half-saturation 4x typical spend (prior is off) | 19.1% | 87% | 100% | 0% |
+| standard, correct lift tests | 8.8% | 92% | 82% | 2% |
+| standard, one lift test twice too large | 33.2% | 26% | 10% | 92% |
 
 What the table says:
 
-- With three years of weekly data and no experiments, the marginal return of a channel is off by about a fifth in the median case, and the recommendation captures about a third of the gain that was available. The median run gets part of the way there; the table does not say how often a single run goes the wrong way except where the share is negative.
-- When spend moves together or barely moves, the recommendation can be worse than leaving the budget alone (negative shares). Every one of those runs carried a warning. The warnings are the useful output in those cases, not the split.
-- Correct lift tests help a lot: the error halves and the captured share rises to 82%.
-- A wrong lift test pulls the fit toward it and the recommendation gets worse. The tool warned in every run, but only because it compared the test with the data; nobody should skip that warning.
-- The 90% range held the true gain in 57% to 95% of runs, so it is not calibrated. It is too narrow after lift tests, because the resampling does not include the tests' own measurement error.
-- 70% of standard runs carry a warning, mostly a curve touching a parameter bound. That is a real sign of a weakly determined curve, and it also means the warning alone does not separate good fits from bad ones.
+- With three years of weekly data and no experiments, the marginal return of a channel is off by about a sixth in the median case, and the recommendation captures about 87% of the gain that was available. Single runs vary a lot, which is why the range is printed.
+- When spend moves together or barely moves, the marginal returns are off by 44% to 66% and the recommendation captures under a fifth of the available gain. Every one of those runs carried a warning. In those cases the warning matters more than the split.
+- Correct lift tests lower the error from 16% to 9% and raise the captured share to 92%.
+- A wrong lift test pulls the fit toward it. The tool flagged 92% of those runs and 2% of the runs with correct tests, but the recommendation in the wrong-test runs is poor and its range misses the true gain almost every time. A flagged test should be checked before it is used.
+- The 90% range held the true gain in 80% to 100% of runs, close to its label. The factor behind that (1.5) was set on other simulated worlds than the ones in this table, but still on the same simulator.
+- Standard runs carry no warning, so the absence of a warning means the data looked identifiable. It does not mean the answer is right.
 
 ## What this does not show
 
 - It is simulated data only. Real accounts have promotions, price changes, missing weeks and spend that follows demand, none of which the simulator contains.
+- The prior centres half-saturation on typical spend. The simulator's channels sit near that, and the "4x typical spend" row shows the model still does fine when they do not, but a real channel far from typical spend can be pulled toward it. The ranges and the 1.5 factor were also tuned on this simulator.
 - The fitted curve has a fixed shape, a saturating curve with Hill exponent 1. The "shape 1.6" row shows one kind of mismatch, not all of them.
 - Per-channel levels are not recoverable from this kind of data. Each channel's total contribution is mixed up with the baseline, and only the slope around the usual spend is learned. Individual curves can be far off even when the marginal returns are usable, and the recommended split should be read as a direction.
 - Spend that never moved cannot tell you what happens if it does. Nothing here extrapolates safely far from the historical range.
