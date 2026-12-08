@@ -2,28 +2,44 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from .model import Fit, refit_outcome
 
+# Refitting a model to its own fitted values understates parameter uncertainty. Residuals are
+# scaled by this factor; it was set from range coverage on simulated worlds (seeds not used by
+# scripts/validate.py).
+INFLATE = 1.5
 
-def bootstrap_fits(fit: Fit, n_boot: int = 30, block: int = 8, seed: int = 0) -> list[Fit]:
+
+def bootstrap_fits(
+    fit: Fit, n_boot: int = 30, block: int = 8, seed: int = 0, inflate: float = INFLATE
+) -> list[Fit]:
     """Refit to the fitted values plus resampled blocks of residuals.
 
     The spend history stays as it was. Resampling residuals in blocks keeps the week to
     week correlation the noise may have, and each refit starts from the original answer.
     """
     y = fit.data["outcome"].to_numpy(dtype=float)
-    resid = y - fit.fitted
+    resid = (y - fit.fitted) * inflate
     n = len(y)
     block = min(block, n)
     rng = np.random.default_rng(seed)
     n_blocks = int(np.ceil(n / block))
     fits = []
     for _ in range(n_boot):
+        base = fit
+        if fit.lift_tests:
+            noisy = tuple(
+                replace(t, incremental_outcome=t.incremental_outcome + rng.normal(0.0, t.se))
+                for t in fit.lift_tests
+            )
+            base = replace(fit, lift_tests=noisy)
         starts = rng.integers(0, n - block + 1, size=n_blocks)
         noise = np.concatenate([resid[s:s + block] for s in starts])[:n]
-        fits.append(refit_outcome(fit, fit.fitted + noise))
+        fits.append(refit_outcome(base, fit.fitted + noise))
     return fits
 
 

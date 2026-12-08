@@ -39,8 +39,8 @@ def test_symmetric_channels_split_equally(fitted):
 
 
 def test_interior_optimum_equalizes_marginal_returns(fitted):
-    fit, fits = fitted
-    rec = recommend_split(fit, fits, 300.0)
+    fit, _ = fitted
+    rec = recommend_split(fit, [fit], 300.0)
     marginals = []
     for n, c in fit.curves.items():
         h = 1e-3
@@ -78,3 +78,15 @@ def test_unknown_channel_in_limits_raises(fitted):
     fit, fits = fitted
     with pytest.raises(ValueError, match="unknown channel"):
         recommend_split(fit, fits, 300.0, maximums={"tv": 50.0})
+
+
+def test_split_averages_over_disagreeing_fits(fitted):
+    fit, _ = fitted
+    names = list(fit.curves)
+    a = {n: Curve(n, 500.0 if n == names[0] else 100.0, 100.0, 0.3) for n in names}
+    b = {n: Curve(n, 500.0 if n == names[1] else 100.0, 100.0, 0.3) for n in names}
+    fa, fb = _with_curves(fit, a), _with_curves(fit, b)
+    only_a = recommend_split(fa, [fa], 300.0).split
+    both = recommend_split(fa, [fa, fb], 300.0).split
+    assert both[names[0]] < only_a[names[0]]
+    assert both[names[1]] > only_a[names[1]]

@@ -61,3 +61,26 @@ def test_range_orders_low_below_high():
     assert lo <= hi
     with pytest.raises(ValueError, match="no fits"):
         marginal_return_range([], "search", 100.0)
+
+
+def test_inflate_widens_ranges():
+    data, _ = simulate_weeks(n_weeks=104, seed=25)
+    fit = fit_curves(data)
+    narrow = bootstrap_fits(fit, n_boot=10, seed=1, inflate=1.0)
+    wide = bootstrap_fits(fit, n_boot=10, seed=1, inflate=2.5)
+    n_lo, n_hi = marginal_return_range(narrow, "search", 100.0)
+    w_lo, w_hi = marginal_return_range(wide, "search", 100.0)
+    assert (w_hi - w_lo) > (n_hi - n_lo)
+
+
+def test_lift_test_noise_enters_the_bootstrap():
+    from budget_optimizer.calibrate import LiftTest
+
+    data, truth = simulate_weeks(n_weeks=104, seed=26)
+    ch = truth.channels["search"]
+    gain = truth.steady("search", 1.5 * ch.mean_spend) - truth.steady("search", 0.5 * ch.mean_spend)
+    test = LiftTest("search", 0.5 * ch.mean_spend, 1.5 * ch.mean_spend, gain, 0.5 * gain)
+    fit = fit_curves(data, lift_tests=[test])
+    fits = bootstrap_fits(fit, n_boot=10, seed=1, inflate=0.0)
+    weights = {round(f.curves["search"].weight, 3) for f in fits}
+    assert len(weights) > 1

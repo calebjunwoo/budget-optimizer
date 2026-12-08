@@ -31,7 +31,11 @@ def recommend_split(
     minimums: dict[str, float] | None = None,
     maximums: dict[str, float] | None = None,
 ) -> Recommendation:
-    """Best weekly split of ``budget`` under the fitted (concave) curves.
+    """Best weekly split of ``budget``, judged on average over the bootstrap ``fits``.
+
+    Averaging over the refits keeps the recommendation from leaning hard on one channel just
+    because the point fit happens to like it; where the refits disagree, the split stays
+    closer to the current mix. With ``fits`` empty the point fit alone is used.
 
     ``current`` is each channel's mean weekly spend scaled to ``budget``. The gain is the
     predicted weekly outcome of ``split`` minus that of ``current``; its range is the 5th
@@ -47,10 +51,11 @@ def recommend_split(
     if budget <= 0 or lo.sum() > budget + 1e-9 or hi.sum() < budget - 1e-9 or (lo > hi).any():
         raise ValueError("infeasible limits: minimums, maximums and budget cannot all hold")
 
+    pool = fits or [fit]
     x0 = np.clip(np.full(len(names), budget / len(names)), lo, hi)
     x0 = x0 + (budget - x0.sum()) * (hi - x0) / max((hi - x0).sum(), 1e-12) if x0.sum() < budget else x0
     res = minimize(
-        lambda x: -sum(fit.curves[n].steady_response(v) for n, v in zip(names, x, strict=True)),
+        lambda x: -np.mean([_total(f, dict(zip(names, x, strict=True))) for f in pool]),
         x0,
         method="SLSQP",
         bounds=list(zip(lo, hi, strict=True)),

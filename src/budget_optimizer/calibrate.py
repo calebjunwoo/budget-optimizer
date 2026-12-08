@@ -8,7 +8,7 @@ import numpy as np
 
 from .model import Fit
 
-CONFLICT_Z = 3.0
+CONFLICT_Z = 2.5
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def _predicted_gain(fit: Fit, test: LiftTest) -> float:
 
 
 def lift_conflicts(fit: Fit, fits: list[Fit], tests: list[LiftTest]) -> list[str]:
-    """Warn about each test the model's own curve disagrees with by more than 3 standard errors.
+    """Warn about each test the model's own curve disagrees with by more than 2.5 standard errors.
 
     Pass a fit made without the tests: a fit forced through a test cannot disagree with it.
     """

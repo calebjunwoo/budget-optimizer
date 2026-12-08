@@ -20,6 +20,8 @@ K_MIN, K_MAX = 0.05, 20.0
 LOW_CV = 0.15
 HIGH_CORR = 0.85
 N_BASELINE = 4
+PRIOR_K_SD = 1.0  # log half-saturation, in units of mean spend, centred on 1
+PRIOR_DECAY = (0.3, 0.25)  # mean and sd of the weekly carry-over
 
 
 @dataclass(frozen=True)
@@ -133,7 +135,7 @@ def _solve(x: np.ndarray, y: np.ndarray, c: int, theta=None, rows=()) -> np.ndar
     return lsq_linear(x, y, bounds=(lo, np.full(len(lo), np.inf)), method="bvls").x
 
 
-def _optimize(xs, y, starts, rows=()):
+def _optimize(xs, y, starts, rows=(), sigma=None):
     n, c = xs.shape
     lo = np.concatenate([np.zeros(c), np.full(c, K_MIN)])
     hi = np.concatenate([np.full(c, DECAY_MAX), np.full(c, K_MAX)])
@@ -145,6 +147,11 @@ def _optimize(xs, y, starts, rows=()):
         if len(rows):
             mat, target = _lift_rows(theta, c, rows)
             out = np.concatenate([out, target - mat @ coef])
+        if sigma:
+            pen = np.concatenate([
+                (theta[:c] - PRIOR_DECAY[0]) / PRIOR_DECAY[1], np.log(theta[c:]) / PRIOR_K_SD
+            ])
+            out = np.concatenate([out, sigma * pen])
         return out
 
     best = None
@@ -204,11 +211,15 @@ def fit_curves(data: pd.DataFrame, n_starts: int = 4, seed: int = 0, lift_tests=
     for _ in range(max(n_starts - 1, 0)):
         starts.append(np.concatenate([rng.uniform(0.05, 0.7, c), np.exp(rng.uniform(-1.5, 1.5, c))]))
     theta = _optimize(xs, y, starts)
+    first = _build_fit(channels, frame, xs, scales, y, theta, [])
+    # Second pass with a weak prior, scaled by the noise the first pass found. Without it the
+    # weight and half-saturation of a channel trade off almost freely and often run to a bound.
+    theta = _optimize(xs, y, [theta, *starts], sigma=first.sigma)
     fit = _build_fit(channels, frame, xs, scales, y, theta, identifiability(frame))
     if not lift_tests:
         return fit
     rows = _test_rows(channels, scales, fit.sigma, lift_tests)
-    theta = _optimize(xs, y, [theta, *starts], rows)
+    theta = _optimize(xs, y, [theta, *starts], rows, sigma=fit.sigma)
     return _build_fit(channels, frame, xs, scales, y, theta, fit.warnings, rows, lift_tests)
 
 
@@ -220,7 +231,7 @@ def refit_outcome(fit: Fit, outcome: np.ndarray) -> Fit:
     xs = np.column_stack([frame[f"spend_{c}"].to_numpy() / fit.scales[c] for c in channels])
     y = np.asarray(outcome, dtype=float)
     rows = _test_rows(channels, fit.scales, fit.sigma, fit.lift_tests)
-    theta = _optimize(xs, y, [fit.theta], rows)
+    theta = _optimize(xs, y, [fit.theta], rows, sigma=fit.sigma)
     return replace(
         _build_fit(channels, frame, xs, fit.scales, y, theta, [], rows, fit.lift_tests),
         warnings=list(fit.warnings),

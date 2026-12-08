@@ -25,6 +25,7 @@ SCENARIOS = [
     "true curve shape 1.6 (model assumes 1)",
     "spend correlation 0.95",
     "almost constant spend",
+    "half-saturation 4x typical spend (prior is off)",
     "standard, correct lift tests",
     "standard, one lift test twice too large",
 ]
@@ -36,6 +37,10 @@ def _world(scenario: str, seed: int):
         kwargs["channels"] = {n: replace(c, shape=1.6) for n, c in default_channels().items()}
     elif scenario == "spend correlation 0.95":
         kwargs["spend_corr"] = 0.95
+    elif scenario.startswith("half-saturation 4x"):
+        kwargs["channels"] = {
+            n: replace(c, half_sat=4.0 * c.mean_spend) for n, c in default_channels().items()
+        }
     elif scenario == "almost constant spend":
         kwargs["spend_cv"] = 0.05
     return simulate_weeks(**kwargs)
@@ -105,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--runs", type=int, default=40)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--n-boot", type=int, default=20)
+    p.add_argument("--only", help="run only scenarios whose name contains this text")
     args = p.parse_args(argv)
     print(f"{args.runs} simulated worlds per scenario, seed {args.seed}\n")
     print("| scenario | median error of the marginal return at mean spend | share of achievable gain "
@@ -113,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     with pywarnings.catch_warnings():
         pywarnings.simplefilter("ignore")
         for scenario in SCENARIOS:
+            if args.only and args.only not in scenario:
+                continue
             r = run_scenario(scenario, args.runs, args.seed, args.n_boot)
             print(f"| {scenario} | {r['param_err']:.1%} | {r['captured']:.0%} | "
                   f"{r['covered']:.0%} | {r['warned']:.0%} |", flush=True)
