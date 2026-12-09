@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 
 import pandas as pd
@@ -31,8 +32,25 @@ def _pairs(items: list[str] | None, flag: str) -> dict[str, float]:
 def _read_tests(path: str) -> list[LiftTest]:
     with open(path) as fh:
         raw = json.load(fh)
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise ValueError("lift tests must be a JSON array of objects")
     tests = []
     for item in raw:
+        if "geo_result" in item:
+            values = dict(item)
+            result = values.pop("geo_result")
+            if not isinstance(result, dict):
+                raise ValueError("geo_result must be an analysis result object")
+            for name in ("lift", "ci_low", "ci_high"):
+                if name not in result:
+                    raise ValueError(f"geo_result needs {name}")
+            for name in ("lift", "ci_low", "ci_high", "alpha", "df"):
+                if name in result:
+                    if name in values:
+                        raise ValueError(f"{name} must be supplied only inside geo_result")
+                    values[name] = result[name]
+            tests.append(from_geo_lift(**values))
+            continue
         if "incremental_outcome" in item:
             tests.append(LiftTest(**item))
         else:
@@ -62,6 +80,10 @@ def _cmd_fit(args) -> None:
 
 
 def _cmd_allocate(args) -> None:
+    if args.n_boot < 2:
+        raise ValueError("--n-boot must be at least 2 to report a gain range")
+    if not math.isfinite(args.budget) or args.budget <= 0:
+        raise ValueError("budget must be positive and finite")
     data = pd.read_csv(args.csv)
     tests = _read_tests(args.lift_tests) if args.lift_tests else []
     plain = fit_curves(data)

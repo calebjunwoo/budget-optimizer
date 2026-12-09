@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from budget_optimizer.simulate import simulate_weeks
+from budget_optimizer.simulate import ChannelTruth, simulate_weeks
 
 
 def test_columns_and_length():
@@ -54,3 +54,35 @@ def test_best_split_sums_to_budget_and_beats_equal_split():
     assert sum(best.values()) == pytest.approx(budget)
     equal = {n: budget / 3 for n in truth.channels}
     assert truth.response(best) > truth.response(equal)
+
+
+@pytest.mark.parametrize("options", [
+    {"n_weeks": 0}, {"n_weeks": -1}, {"n_weeks": 52.5}, {"n_weeks": True},
+    {"spend_corr": -0.1}, {"spend_corr": 1.2}, {"spend_corr": np.nan},
+    {"spend_cv": -0.1}, {"spend_cv": np.inf},
+    {"noise_sd": -1.0}, {"noise_sd": np.nan},
+    {"channels": {}},
+])
+def test_invalid_simulator_settings_raise_before_generating_data(options):
+    with pytest.raises(ValueError):
+        simulate_weeks(**options)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("weight", -1.0), ("weight", np.inf),
+    ("half_sat", 0.0), ("half_sat", np.nan),
+    ("decay", -0.1), ("decay", 1.0),
+    ("shape", 0.0), ("shape", np.inf),
+    ("mean_spend", 0.0), ("mean_spend", -1.0),
+])
+def test_invalid_ground_truth_curves_are_rejected(field, value):
+    values = {"weight": 600.0, "half_sat": 100.0, "decay": 0.3}
+    values[field] = value
+    with pytest.raises(ValueError, match=field):
+        ChannelTruth(**values)
+
+
+def test_simulator_accepts_zero_variation_and_noise_boundaries():
+    data, _ = simulate_weeks(n_weeks=2, spend_corr=1.0, spend_cv=0.0, noise_sd=0.0)
+    assert np.isfinite(data.drop(columns="week").to_numpy()).all()
+    assert data["spend_search"].tolist() == [100.0, 100.0]

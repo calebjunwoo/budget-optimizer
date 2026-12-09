@@ -17,6 +17,24 @@ class ChannelTruth:
     shape: float = 1.0
     mean_spend: float = 100.0
 
+    def __post_init__(self):
+        for name in ("weight", "half_sat", "decay", "shape", "mean_spend"):
+            value = getattr(self, name)
+            try:
+                finite = np.isfinite(value)
+            except TypeError:
+                finite = False
+            if not finite:
+                raise ValueError(f"{name} must be finite")
+            if name == "decay":
+                if not 0 <= value < 1:
+                    raise ValueError("decay must be at least 0 and less than 1")
+            elif name == "weight":
+                if value < 0:
+                    raise ValueError("weight must be nonnegative")
+            elif value <= 0:
+                raise ValueError(f"{name} must be positive")
+
 
 def default_channels() -> dict[str, ChannelTruth]:
     return {
@@ -73,7 +91,24 @@ def simulate_weeks(
     seed: int = 0,
 ) -> tuple[pd.DataFrame, Truth]:
     """Return ``(data, truth)``. ``data`` has ``week``, ``spend_<name>`` and ``outcome``."""
-    channels = channels or default_channels()
+    if not isinstance(n_weeks, (int, np.integer)) or isinstance(n_weeks, bool) or n_weeks < 1:
+        raise ValueError("n_weeks must be a positive integer")
+    for name, value in (("spend_corr", spend_corr), ("spend_cv", spend_cv),
+                        ("noise_sd", noise_sd)):
+        try:
+            finite = np.isfinite(value)
+        except TypeError:
+            finite = False
+        if not finite or value < 0:
+            raise ValueError(f"{name} must be finite and nonnegative")
+    if spend_corr > 1:
+        raise ValueError("spend_corr must be between 0 and 1")
+    channels = default_channels() if channels is None else channels
+    if not channels:
+        raise ValueError("channels must contain at least one response curve")
+    if not all(isinstance(n, str) and n.strip() and isinstance(c, ChannelTruth)
+               for n, c in channels.items()):
+        raise ValueError("channels must map nonempty names to ChannelTruth curves")
     rng = np.random.default_rng(seed)
     names = list(channels)
     sigma = np.sqrt(np.log(1.0 + spend_cv**2))

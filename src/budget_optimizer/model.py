@@ -62,11 +62,31 @@ def check_data(data: pd.DataFrame) -> tuple[list[str], pd.DataFrame]:
     if not channels:
         raise ValueError("data needs at least one 'spend_<channel>' column")
     cols = ["outcome"] + [f"spend_{c}" for c in channels]
-    frame = data.reset_index(drop=True)
+    frame = data.copy().reset_index(drop=True)
     if len(frame) < MIN_WEEKS:
         raise ValueError(f"need at least {MIN_WEEKS} weeks of data, got {len(frame)}")
     if frame[cols].isna().any().any():
         raise ValueError("data has NaN values in spend or outcome")
+    try:
+        numeric = frame[cols].apply(pd.to_numeric, errors="raise")
+        finite = np.isfinite(numeric.to_numpy(dtype=float)).all()
+    except (TypeError, ValueError):
+        raise ValueError("spend and outcome must be numeric and finite") from None
+    if not finite:
+        raise ValueError("spend and outcome must be numeric and finite")
+    frame[cols] = numeric
+    if "week" in frame:
+        try:
+            weeks = pd.to_datetime(frame["week"], errors="raise", format="mixed")
+        except (TypeError, ValueError):
+            raise ValueError("week must contain valid weekly dates") from None
+        if weeks.isna().any() or weeks.duplicated().any():
+            raise ValueError("week must have unique, nonmissing dates")
+        order = weeks.sort_values().index
+        ordered = weeks.loc[order]
+        if not (ordered.diff().iloc[1:] == pd.Timedelta(days=7)).all():
+            raise ValueError("week dates must be consecutive at 7-day intervals")
+        frame = frame.loc[order].reset_index(drop=True)
     for c in channels:
         col = frame[f"spend_{c}"]
         if (col < 0).any():

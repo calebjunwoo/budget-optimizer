@@ -33,19 +33,24 @@ def recommend_split(
 ) -> Recommendation:
     """Best weekly split of ``budget``, judged on average over the bootstrap ``fits``.
 
-    Averaging over the refits keeps the recommendation from leaning hard on one channel just
-    because the point fit happens to like it; where the refits disagree, the split stays
-    closer to the current mix. With ``fits`` empty the point fit alone is used.
+    The objective averages predicted response over the refits. It does not penalize
+    distance from the current mix. With ``fits`` empty the point fit alone is used.
 
     ``current`` is each channel's mean weekly spend scaled to ``budget``. The gain is the
     predicted weekly outcome of ``split`` minus that of ``current``; its range is the 5th
     to 95th percentile of the same difference over the bootstrap ``fits``.
     """
     names = fit.channels
+    if not np.isfinite(budget) or budget <= 0:
+        raise ValueError("budget must be positive and finite")
+    if not names or any(set(f.channels) != set(names) for f in fits):
+        raise ValueError("fits must contain the same nonempty channel set")
     for limit in (minimums or {}, maximums or {}):
         for n in limit:
             if n not in names:
                 raise ValueError(f"unknown channel {n!r} in minimums or maximums")
+            if not np.isfinite(limit[n]) or limit[n] < 0:
+                raise ValueError(f"limit for {n!r} must be finite and nonnegative")
     lo = np.array([(minimums or {}).get(n, 0.0) for n in names], dtype=float)
     hi = np.array([(maximums or {}).get(n, budget) for n in names], dtype=float)
     if budget <= 0 or lo.sum() > budget + 1e-9 or hi.sum() < budget - 1e-9 or (lo > hi).any():
@@ -53,7 +58,10 @@ def recommend_split(
 
     pool = fits or [fit]
     x0 = np.clip(np.full(len(names), budget / len(names)), lo, hi)
-    x0 = x0 + (budget - x0.sum()) * (hi - x0) / max((hi - x0).sum(), 1e-12) if x0.sum() < budget else x0
+    if x0.sum() < budget:
+        x0 += (budget - x0.sum()) * (hi - x0) / max((hi - x0).sum(), 1e-12)
+    elif x0.sum() > budget:
+        x0 -= (x0.sum() - budget) * (x0 - lo) / max((x0 - lo).sum(), 1e-12)
     res = minimize(
         lambda x: -np.mean([_total(f, dict(zip(names, x, strict=True))) for f in pool]),
         x0,
@@ -62,7 +70,11 @@ def recommend_split(
         constraints=[{"type": "eq", "fun": lambda x: x.sum() - budget}],
         options={"ftol": 1e-12, "maxiter": 500},
     )
-    split = dict(zip(names, np.clip(res.x, lo, hi).tolist(), strict=True))
+    solution = np.clip(res.x, lo, hi)
+    tolerance = 1e-7 * max(budget, 1.0)
+    if not np.isfinite(solution).all() or abs(solution.sum() - budget) > tolerance:
+        raise ValueError("optimizer did not return a feasible budget split")
+    split = dict(zip(names, solution.tolist(), strict=True))
 
     means = np.array([fit.data[f"spend_{n}"].mean() for n in names])
     current = dict(zip(names, (means / means.sum() * budget).tolist(), strict=True))

@@ -6,6 +6,9 @@ The point of the repo is the checking. `scripts/validate.py` reruns simulated wo
 
 Everything here runs on synthetic data. No ad account is contacted and no client data is used.
 
+The gain ranges are experimental. They can cover the truth less often than their
+90% label, especially when a lift test is wrong; the validation table includes that case.
+
 ## What it does
 
 | Command | What it does |
@@ -46,7 +49,10 @@ predicted gain: 12.1 per week (5th to 95th percentile -15.0 to 79.7)
 
 Because the data is simulated, the true gain of that split can be computed from `truth.json`: 26.5 per week. The best split under the same limits would have gained 33.3. The range is wide and says the gain could be negative. That is the honest answer from three years of weekly data.
 
-Input is a CSV with a `week` column (ignored), an `outcome` column and one `spend_<channel>` column per channel, with at least 52 weeks.
+Input is a CSV with an `outcome` column and one `spend_<channel>` column per channel,
+with at least 52 weeks. When `week` is present, dates are sorted and must be unique,
+consecutive seven-day intervals. Without it, rows are treated as consecutive weeks in
+their supplied order. Spend and outcome must be finite numbers; spend cannot be negative.
 
 ## Using a geo experiment
 
@@ -76,12 +82,33 @@ In this example the numbers were chosen so the simulated geo test and the simula
 
 The test becomes one extra weighted equation in the fit. The tool also compares each test with a fit made without it and warns when they disagree by more than 2.5 standard errors.
 
+For a complete `incrementality analyze --json` result, preserve the `alpha` and `df`
+metadata rather than treating its t interval as a 95% normal interval. Save the JSON
+as `geo-result.json`, then build the input without rounding the bounds:
+
+```python
+import json
+from pathlib import Path
+
+test = {
+    "channel": "search", "spend_before": 60, "spend_after": 120,
+    "baseline_outcome": 1200,
+    "geo_result": json.loads(Path("geo-result.json").read_text()),
+}
+Path("lift_tests.json").write_text(json.dumps([test]))
+```
+
+The spend change and weekly baseline still have to describe the same experiment and
+units as the weekly data. The metadata fixes the interval conversion; it does not
+fix any calibration error in the source geo analysis. Flat inputs without `df`
+retain the normal approximation for compatibility.
+
 ## How it works
 
 1. **Model.** Weekly outcome is a baseline (intercept, linear trend, yearly sine and cosine) plus one term per channel. Each channel's spend first carries over into later weeks, `a_t = x_t + decay * a_(t-1)`, then saturates, `weight * a / (a + half_sat)`. Weights are kept nonnegative.
 2. **Fit.** Decay and half-saturation are searched with several starting points. For each candidate the weights and baseline come from a bounded linear solve. A second pass adds a weak prior: half-saturation near typical spend (log scale, sd 1 in units of mean spend) and carry-over near 0.3 (sd 0.25), scaled by the noise the first pass found. Without it, a channel's weight and half-saturation trade off almost freely and the fit often runs to a bound.
 3. **Ranges.** The residuals are scaled by 1.5, resampled in 8-week blocks, added to the fitted values, and the model is refit 30 times from the original answer. Lift test results are redrawn within their standard errors on each refit. The ranges are percentiles over those refits. The 1.5 is there because refitting a model to its own fitted values understates the uncertainty.
-4. **Allocation.** The split that maximizes the fitted outcome averaged over those refits, under the budget and limits, using SLSQP on the concave curves. Where the refits disagree, the split stays closer to the current mix. The gain is the outcome of the recommended split minus the current mix scaled to the same budget.
+4. **Allocation.** The split that maximizes the fitted outcome averaged over those refits, under the budget and limits, using SLSQP on the concave curves. There is no penalty for moving away from the current mix. The gain is the outcome of the recommended split minus the current mix scaled to the same budget.
 5. **Warnings.** Spend that barely varies (coefficient of variation under 0.15), two channels that move together (correlation over 0.85), a curve that hits a parameter bound, and a lift test that disagrees with the data.
 
 ## How it was checked
@@ -104,7 +131,10 @@ What the table says:
 - When spend moves together or barely moves, the marginal returns are off by 44% to 66% and the recommendation captures under a fifth of the available gain. Every one of those runs carried a warning. In those cases the warning matters more than the split.
 - Correct lift tests lower the error from 16% to 9% and raise the captured share to 92%.
 - A wrong lift test pulls the fit toward it. The tool flagged 92% of those runs and 2% of the runs with correct tests, but the recommendation in the wrong-test runs is poor and its range misses the true gain almost every time. A flagged test should be checked before it is used.
-- The 90% range held the true gain in 80% to 100% of runs, close to its label. The factor behind that (1.5) was set on other simulated worlds than the ones in this table, but still on the same simulator.
+- Coverage varies by scenario. Some rows fall below the 90% label, and the wrong-test
+  row misses it badly. The 1.5 factor was set on other simulated worlds than the ones
+  in this table, but still on the same simulator. These checks do not establish
+  calibrated ranges for real accounts.
 - Standard runs carry no warning, so the absence of a warning means the data looked identifiable. It does not mean the answer is right.
 
 ## What this does not show

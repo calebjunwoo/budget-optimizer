@@ -22,6 +22,11 @@ def bootstrap_fits(
     The spend history stays as it was. Resampling residuals in blocks keeps the week to
     week correlation the noise may have, and each refit starts from the original answer.
     """
+    for name, value in (("n_boot", n_boot), ("block", block)):
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if not np.isfinite(inflate) or inflate < 0:
+        raise ValueError("inflate must be finite and nonnegative")
     y = fit.data["outcome"].to_numpy(dtype=float)
     resid = (y - fit.fitted) * inflate
     n = len(y)
@@ -49,6 +54,12 @@ def marginal_return_range(
     """Range of extra weekly outcome per extra unit of weekly spend at ``spend``."""
     if not fits:
         raise ValueError("no fits given")
+    if not np.isfinite(level) or not 0 < level < 1:
+        raise ValueError("level must be between 0 and 1")
+    if not np.isfinite(spend) or spend < 0:
+        raise ValueError("spend must be finite and nonnegative")
+    if any(channel not in f.curves for f in fits):
+        raise ValueError(f"unknown channel {channel!r}")
     values = []
     for f in fits:
         c = f.curves[channel]
